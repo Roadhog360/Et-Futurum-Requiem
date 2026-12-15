@@ -136,7 +136,7 @@ public class MixinBlockPistonBase extends Block {
 			if (tileentity instanceof TileEntityPiston) {
 				((TileEntityPiston) tileentity).clearPistonTileEntity();
 			}
-			world.setBlock(x, y, z, Blocks.piston_extension, side, 3);
+			world.setBlock(x, y, z, Blocks.piston_extension, side, 4);
 			world.setTileEntity(x, y, z, BlockPistonMoving.getTileEntity(this, side, side, false, true));
 
 			if (this.isSticky && extend == 1) {
@@ -265,12 +265,10 @@ public class MixinBlockPistonBase extends Block {
 	 */
 	@Unique
 	private boolean etfuturum$pushBlocks(World world, int pistonX, int pistonY, int pistonZ, int side, boolean extending, List<Pair<Block, Integer>> pushedBlockList, List<BlockPos> pushedBlockPosList) {
-		boolean needsPusher;
 		ForgeDirection dir = ForgeDirection.getOrientation(side);
 		int xoffset = dir.offsetX;
 		int yoffset = dir.offsetY;
 		int zoffset = dir.offsetZ;
-		List<BlockPos> removedBlockCoords = Lists.newArrayList();
 		List<Entity> launchedEntityList = Lists.newArrayList();
 		List<Entity> pulledEntityList = Lists.newArrayList();
 
@@ -311,49 +309,91 @@ public class MixinBlockPistonBase extends Block {
 				}
 			}
 		}
-		//Clear pre-identified obstructions
-		for (BlockPos obstruction : obstructionsCoordsList) {
-			Block obstructionBlock = world.getBlock(obstruction.getX(), obstruction.getY(), obstruction.getZ());
-			int obstructionMeta = world.getBlockMetadata(obstruction.getX(), obstruction.getY(), obstruction.getZ());
-			float chance = obstructionBlock instanceof BlockSnow ? -1.0F : 1.0F;
+		//Clear pre-identified obstructions without triggering neighbor updates yet
+		int obsCount = obstructionsCoordsList.size();
+		Block[] clearedObstructionBlocks = obsCount > 0 ? new Block[obsCount] : null;
+		for (int i = 0; i < obsCount; ++i) {
+			BlockPos obstruction = obstructionsCoordsList.get(i);
+			int ox = obstruction.getX();
+			int oy = obstruction.getY();
+			int oz = obstruction.getZ();
+			Block obstructionBlock = world.getBlock(ox, oy, oz);
+			if (!obstructionBlock.isAir(world, ox, oy, oz)) {
+				int obstructionMeta = world.getBlockMetadata(ox, oy, oz);
+				float chance = obstructionBlock instanceof BlockSnow ? -1.0F : 1.0F;
 
-			obstructionBlock.dropBlockAsItemWithChance(world, obstruction.getX(), obstruction.getY(), obstruction.getZ(), obstructionMeta, chance, 0);
-			world.setBlockToAir(obstruction.getX(), obstruction.getY(), obstruction.getZ());
+				obstructionBlock.dropBlockAsItemWithChance(world, ox, oy, oz, obstructionMeta, chance, 0);
+				world.setBlock(ox, oy, oz, Blocks.air, 0, 4);
+				clearedObstructionBlocks[i] = obstructionBlock;
+			}
 		}
 
-		for (int i = 0; i < pushedBlockList.size(); ++i) {
-			needsPusher = true;
-			Block block = pushedBlockList.get(i).getLeft();
-			int blockMeta = pushedBlockList.get(i).getRight();
+		//Remove non-opaque and higher-Y blocks before their supports, re-validating live world state
+		int count = pushedBlockList.size();
+		int[] order = new int[count];
+		int[] sortKeys = new int[count];
+		for (int i = 0; i < count; ++i) {
+			order[i] = i;
+			sortKeys[i] = (pushedBlockList.get(i).getLeft().isOpaqueCube() ? 0 : 0x10000) | (pushedBlockPosList.get(i).getY() & 0xFFFF);
+		}
+		for (int i = 1; i < count; ++i) {
+			int key = sortKeys[i];
+			int ord = order[i];
+			int j = i - 1;
+			while (j >= 0 && sortKeys[j] < key) {
+				sortKeys[j + 1] = sortKeys[j];
+				order[j + 1] = order[j];
+				--j;
+			}
+			sortKeys[j + 1] = key;
+			order[j + 1] = ord;
+		}
+
+		Block[] movedBlocks = new Block[count];
+		int[] movedMetas = new int[count];
+		BlockPos[] movedPositions = new BlockPos[count];
+		int movedCount = 0;
+		List<BlockPos> brokenMovedCoords = null;
+
+		for (int idx = 0; idx < count; ++idx) {
+			int i = order[idx];
+			Block expectedBlock = pushedBlockList.get(i).getLeft();
 			BlockPos pos = pushedBlockPosList.get(i);
-			BlockPos rearPos = new BlockPos(pos.getX() - xoffset, pos.getY() - yoffset, pos.getZ() - zoffset);
-			int blockX = pos.getX();
-			int blockY = pos.getY();
-			int blockZ = pos.getZ();
-
-			for (BlockPos pushedBlockPos : pushedBlockPosList) {
-				if (pushedBlockPos.equals(rearPos)) {
-					needsPusher = false;
-					break;
+			int px = pos.getX();
+			int py = pos.getY();
+			int pz = pos.getZ();
+			Block currentBlock = world.getBlock(px, py, pz);
+			if (currentBlock != expectedBlock || currentBlock.isAir(world, px, py, pz)) {
+				continue;
+			}
+			int currentMeta = world.getBlockMetadata(px, py, pz);
+			if (currentBlock.getMobilityFlag() == 1) {
+				float chance = currentBlock instanceof BlockSnow ? -1.0f : 1.0f;
+				currentBlock.dropBlockAsItemWithChance(world, px, py, pz, currentMeta, chance, 0);
+				world.setBlock(px, py, pz, Blocks.air, 0, 4);
+				if (brokenMovedCoords == null) {
+					brokenMovedCoords = Lists.newArrayList();
 				}
-			}
-			if (needsPusher) {
-				removedBlockCoords.add(pushedBlockPosList.get(i));
-			}
-
-			blockX += xoffset;
-			blockY += yoffset;
-			blockZ += zoffset;
-
-			if (block.getMobilityFlag() == 1) {
-				float chance = block instanceof BlockSnow ? -1.0f : 1.0f;
-				block.dropBlockAsItemWithChance(world, pos.getX(), pos.getY(), pos.getZ(), blockMeta, chance, 0);
-				world.setBlockToAir(blockX, blockY, blockZ);
+				brokenMovedCoords.add(pos);
 			} else {
-				world.setBlock(blockX, blockY, blockZ, Blocks.piston_extension, blockMeta, 4);
-				world.setTileEntity(blockX, blockY, blockZ, BlockPistonMoving.getTileEntity(block, blockMeta, side, true, false));
-				world.notifyBlocksOfNeighborChange(blockX, blockY, blockZ, block);
+				movedBlocks[movedCount] = currentBlock;
+				movedMetas[movedCount] = currentMeta;
+				movedPositions[movedCount] = pos;
+				++movedCount;
+				world.setBlock(px, py, pz, Blocks.air, 0, 4);
 			}
+		}
+
+		for (int i = 0; i < movedCount; ++i) {
+			Block block = movedBlocks[i];
+			int blockMeta = movedMetas[i];
+			BlockPos pos = movedPositions[i];
+			int blockX = pos.getX() + xoffset;
+			int blockY = pos.getY() + yoffset;
+			int blockZ = pos.getZ() + zoffset;
+
+			world.setBlock(blockX, blockY, blockZ, Blocks.piston_extension, blockMeta, 4);
+			world.setTileEntity(blockX, blockY, blockZ, BlockPistonMoving.getTileEntity(block, blockMeta, side, true, false));
 
 			if (extending && BlockTags.hasTag(block, blockMeta, Tags.MOD_ID + ":piston_slime_blocks")) {
 				for (Entity o : world.getEntitiesWithinAABBExcludingEntity(null, this.getCollisionBoundingBoxFromPool(world, blockX, blockY, blockZ))) {
@@ -361,12 +401,10 @@ public class MixinBlockPistonBase extends Block {
 						launchedEntityList.add(o);
 					}
 				}
-			} else {
-				if (side > 1 && BlockTags.hasTag(block, blockMeta, Tags.MOD_ID + ":piston_honey_blocks")) {
-					for (Entity o : world.getEntitiesWithinAABBExcludingEntity(null, this.getCollisionBoundingBoxFromPool(world, blockX, blockY, blockZ))) {
-						if (!pulledEntityList.contains(o)) {
-							pulledEntityList.add(o);
-						}
+			} else if (side > 1 && BlockTags.hasTag(block, blockMeta, Tags.MOD_ID + ":piston_honey_blocks")) {
+				for (Entity o : world.getEntitiesWithinAABBExcludingEntity(null, this.getCollisionBoundingBoxFromPool(world, blockX, blockY, blockZ))) {
+					if (!pulledEntityList.contains(o)) {
+						pulledEntityList.add(o);
 					}
 				}
 			}
@@ -383,9 +421,67 @@ public class MixinBlockPistonBase extends Block {
 			entity.motionZ += zoffset * .4F;
 		}
 
-		for (BlockPos blockCoords : removedBlockCoords) {
-			world.setBlockToAir(blockCoords.getX(), blockCoords.getY(), blockCoords.getZ());
-			world.notifyBlocksOfNeighborChange(blockCoords.getX(), blockCoords.getY(), blockCoords.getZ(), Blocks.air);
+		boolean[] isRemoved = new boolean[movedCount];
+		for (int i = 0; i < movedCount; ++i) {
+			BlockPos pos = movedPositions[i];
+			int rearX = pos.getX() - xoffset;
+			int rearY = pos.getY() - yoffset;
+			int rearZ = pos.getZ() - zoffset;
+			boolean needsPusher = true;
+			for (int j = 0; j < movedCount; ++j) {
+				BlockPos p = movedPositions[j];
+				if (p.getX() == rearX && p.getY() == rearY && p.getZ() == rearZ) {
+					needsPusher = false;
+					break;
+				}
+			}
+			if (needsPusher) {
+				isRemoved[i] = true;
+				if (!(extending && pos.getX() == pistonX && pos.getY() == pistonY && pos.getZ() == pistonZ)) {
+					world.markBlockForUpdate(pos.getX(), pos.getY(), pos.getZ());
+				}
+			}
+		}
+		if (brokenMovedCoords != null) {
+			for (BlockPos pos : brokenMovedCoords) {
+				if (world.getBlock(pos.getX(), pos.getY(), pos.getZ()).isAir(world, pos.getX(), pos.getY(), pos.getZ())) {
+					world.markBlockForUpdate(pos.getX(), pos.getY(), pos.getZ());
+				}
+			}
+		}
+		if (clearedObstructionBlocks != null) {
+			for (int i = 0; i < obsCount; ++i) {
+				if (clearedObstructionBlocks[i] != null) {
+					BlockPos obs = obstructionsCoordsList.get(i);
+					if (world.getBlock(obs.getX(), obs.getY(), obs.getZ()).isAir(world, obs.getX(), obs.getY(), obs.getZ())) {
+						world.markBlockForUpdate(obs.getX(), obs.getY(), obs.getZ());
+					}
+				}
+			}
+		}
+
+		if (clearedObstructionBlocks != null) {
+			for (int i = 0; i < obsCount; ++i) {
+				if (clearedObstructionBlocks[i] != null) {
+					BlockPos obs = obstructionsCoordsList.get(i);
+					world.notifyBlocksOfNeighborChange(obs.getX(), obs.getY(), obs.getZ(), clearedObstructionBlocks[i]);
+				}
+			}
+		}
+		if (brokenMovedCoords != null) {
+			for (BlockPos pos : brokenMovedCoords) {
+				world.notifyBlocksOfNeighborChange(pos.getX(), pos.getY(), pos.getZ(), Blocks.air);
+			}
+		}
+		for (int i = 0; i < movedCount; ++i) {
+			BlockPos pos = movedPositions[i];
+			world.notifyBlocksOfNeighborChange(pos.getX() + xoffset, pos.getY() + yoffset, pos.getZ() + zoffset, movedBlocks[i]);
+		}
+		for (int i = 0; i < movedCount; ++i) {
+			if (isRemoved[i]) {
+				BlockPos pos = movedPositions[i];
+				world.notifyBlocksOfNeighborChange(pos.getX(), pos.getY(), pos.getZ(), Blocks.air);
+			}
 		}
 		return true;
 	}
