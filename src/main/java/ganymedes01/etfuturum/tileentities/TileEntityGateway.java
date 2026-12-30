@@ -214,7 +214,8 @@ public class TileEntityGateway extends TileEntity {
 					for (int k = 255; k > (blockpos == null ? 0 : blockpos.getY()); --k) {
 						Block iblockstate = p_184308_0_.getBlock(p_184308_1_.getX() + i, k, p_184308_1_.getZ() + j);
 
-						if (iblockstate.isBlockNormalCube() && (p_184308_3_ || iblockstate != Blocks.bedrock)) {
+						// Same check as Block.isBlockNormalCube(), which only exists on the client.
+						if (iblockstate.getMaterial().blocksMovement() && iblockstate.renderAsNormalBlock() && (p_184308_3_ || iblockstate != Blocks.bedrock)) {
 							blockpos = new BlockPos(p_184308_1_.getX() + i, k, p_184308_1_.getZ() + j);
 							break;
 						}
