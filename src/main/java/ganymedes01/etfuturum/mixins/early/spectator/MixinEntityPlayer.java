@@ -115,12 +115,13 @@ public abstract class MixinEntityPlayer extends EntityLivingBase implements ISpe
     private static void etfu$followEntity(EntityPlayer player, Entity entity) {
 		player.setPosition(entity.posX, entity.posY + entity.getEyeHeight(), entity.posZ);
 		player.setRotation(entity.rotationYaw, entity.rotationPitch);
+		// Write the head yaw field directly: setRotationYawHead is client-only, and this also runs on dedicated servers.
 		if(entity instanceof EntityLivingBase living) {
 			player.cameraPitch = living.cameraPitch;
-			player.setRotationYawHead(living.getRotationYawHead());
+			player.rotationYawHead = living.getRotationYawHead();
 			player.rotationYaw = living.getRotationYawHead();
 		} else {
-			player.setRotationYawHead(entity.rotationYaw);
+			player.rotationYawHead = entity.rotationYaw;
 		}
 
 		player.motionX = entity.motionX;
